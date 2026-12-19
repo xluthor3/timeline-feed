@@ -56,18 +56,21 @@ jobs:
           mkdir -p public
           # RSSHub can return an error page with HTTP 200, so check
           # the body actually looks like a feed with items.
-          for attempt in 1 2 3; do
-            curl -sS --max-time 120 \
-              "http://127.0.0.1:1200/twitter/home_latest" \
-              -o public/b9be95df77568e676c03b43b.xml || true
-            if grep -q "<item>" public/b9be95df77568e676c03b43b.xml; then
-              echo "Feed fetched with items (attempt $attempt)"
-              exit 0
-            fi
-            echo "Attempt $attempt: no items in feed, retrying in 20s"
-            head -c 500 public/b9be95df77568e676c03b43b.xml || true
-            echo
-            sleep 20
+          # home_latest (Following) first, then home (For You):
+          # a suspended/read-only account can return an empty
+          # home_latest while home still has posts, and vice versa.
+          for route in twitter/home_latest twitter/home; do
+            for attempt in 1 2; do
+              curl -sS --max-time 120 \
+                "http://127.0.0.1:1200/$route" \
+                -o public/b9be95df77568e676c03b43b.xml || true
+              if grep -q "<item>" public/b9be95df77568e676c03b43b.xml; then
+                echo "Feed fetched with items from /$route (attempt $attempt)"
+                exit 0
+              fi
+              echo "/$route attempt $attempt: no items, retrying in 20s"
+              sleep 20
+            done
           done
           echo "::error::Could not fetch a timeline feed with items. The token may be expired, or X may be blocking the runner IP."
           docker logs rsshub --tail 50 || true
