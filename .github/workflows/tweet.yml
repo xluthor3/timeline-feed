@@ -1,0 +1,52 @@
+name: Tweet data
+
+# Fetch one tweet's JSON via FxTwitter from the runner (X and its
+# mirrors block the home machine's IP). Used by the Telegram bots'
+# screenshot fallback. Result is a 1-day artifact: tweet.json.
+on:
+  workflow_dispatch:
+    inputs:
+      handle:
+        description: "Author handle (may be empty)"
+        required: false
+        default: ""
+      tweet_id:
+        description: "Tweet ID"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch tweet JSON
+        env:
+          HANDLE: ${{ inputs.handle }}
+          TWEET_ID: ${{ inputs.tweet_id }}
+        run: |
+          UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+          if [ -n "$HANDLE" ]; then
+            URL="https://api.fxtwitter.com/$HANDLE/status/$TWEET_ID"
+          else
+            URL="https://api.fxtwitter.com/status/$TWEET_ID"
+          fi
+          for attempt in 1 2 3; do
+            code=$(curl -sS -A "$UA" -o tweet.json -w "%{http_code}" "$URL" || echo 000)
+            echo "attempt $attempt: HTTP $code"
+            if [ "$code" = "200" ] && grep -q '"tweet"' tweet.json; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::FxTwitter fetch failed"
+          head -c 500 tweet.json || true
+          exit 1
+
+      - name: Upload tweet JSON
+        uses: actions/upload-artifact@v4
+        with:
+          name: tweet
+          path: tweet.json
+          retention-days: 1
