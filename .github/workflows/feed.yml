@@ -1,0 +1,90 @@
+name: X timeline RSS
+
+# Hourly: start RSSHub inside the runner, fetch the home-latest
+# timeline of the account whose auth_token is in the
+# TWITTER_AUTH_TOKEN secret, and publish it as a static feed
+# on GitHub Pages. The feed filename is unguessable on purpose:
+# Pages is public, so the URL itself is the only privacy.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the token secret exists
+        env:
+          TWITTER_AUTH_TOKEN: ${{ secrets.TWITTER_AUTH_TOKEN }}
+        run: |
+          if [ -z "$TWITTER_AUTH_TOKEN" ]; then
+            echo "::error::TWITTER_AUTH_TOKEN secret is not set. Add it in Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Start RSSHub
+        env:
+          TWITTER_AUTH_TOKEN: ${{ secrets.TWITTER_AUTH_TOKEN }}
+        run: |
+          docker run -d --name rsshub -p 1200:1200 \
+            -e TWITTER_AUTH_TOKEN="$TWITTER_AUTH_TOKEN" \
+            -e NODE_ENV=production \
+            diygod/rsshub:latest
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:1200/ > /dev/null; then
+              echo "RSSHub is up"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::RSSHub did not start"
+          docker logs rsshub || true
+          exit 1
+
+      - name: Fetch the timeline feed
+        run: |
+          mkdir -p public
+          # RSSHub can return an error page with HTTP 200, so check
+          # the body actually looks like a feed with items.
+          for attempt in 1 2 3; do
+            curl -sS --max-time 120 \
+              "http://127.0.0.1:1200/twitter/home_latest" \
+              -o public/b9be95df77568e676c03b43b.xml || true
+            if grep -q "<item>" public/b9be95df77568e676c03b43b.xml; then
+              echo "Feed fetched with items (attempt $attempt)"
+              exit 0
+            fi
+            echo "Attempt $attempt: no items in feed, retrying in 20s"
+            head -c 500 public/b9be95df77568e676c03b43b.xml || true
+            echo
+            sleep 20
+          done
+          echo "::error::Could not fetch a timeline feed with items. The token may be expired, or X may be blocking the runner IP."
+          docker logs rsshub --tail 50 || true
+          exit 1
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
