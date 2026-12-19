@@ -54,10 +54,8 @@ jobs:
       - name: Fetch the timeline feed
         run: |
           mkdir -p public /tmp/feeds
-          # Fetch both timelines and publish whichever has the newest
-          # post: home_latest (Following) can be frozen for a
-          # suspended/read-only account while home (For You) moves,
-          # and vice versa. RSSHub can return an error page with
+          # Fetch both timelines and merge them (Following + For You),
+          # deduped, newest first. RSSHub can return an error page with
           # HTTP 200, so require <item> in the body.
           for route in home_latest home; do
             for attempt in 1 2; do
@@ -73,24 +71,42 @@ jobs:
             done
           done
           python3 - <<'EOF'
-          import re, shutil, sys
-          best = None
+          import re, sys
+          import xml.etree.ElementTree as ET
+          # Merge BOTH timelines (Following + For You), deduped by
+          # post id, newest first — Abdul's call 2026-12-19.
+          trees, items = {}, {}
           for route in ("home_latest", "home"):
               try:
-                  body = open(f"/tmp/feeds/{route}.xml").read()
-              except OSError:
+                  tree = ET.parse(f"/tmp/feeds/{route}.xml")
+              except Exception:
                   continue
-              ids = [int(i) for i in re.findall(r"/status/(\d+)", body)]
-              if ids and "<item>" in body:
-                  print(route, "newest status", max(ids), "items", body.count("<item>"))
-                  if best is None or max(ids) > best[0]:
-                      best = (max(ids), route)
-          if best is None:
+              channel = tree.getroot().find("./channel")
+              if channel is None:
+                  continue
+              trees[route] = tree
+              for item in channel.findall("item"):
+                  link = item.findtext("link") or ""
+                  m = re.search(r"/status/(\d+)", link)
+                  key = m.group(1) if m else (item.findtext("guid") or link)
+                  if key and key not in items:
+                      items[key] = item
+              print(route, "items", len(channel.findall("item")))
+          if not items:
               print("::error::No timeline feed with items. The token may be expired, or X may be blocking the runner IP.")
               sys.exit(1)
-          print("Publishing", best[1])
-          shutil.copy(f"/tmp/feeds/{best[1]}.xml",
-                      "public/b9be95df77568e676c03b43b.xml")
+          def sort_key(key):
+              return int(key) if key.isdigit() else 0
+          ordered = [items[k] for k in sorted(items, key=sort_key, reverse=True)]
+          base = trees.get("home_latest") or next(iter(trees.values()))
+          channel = base.getroot().find("./channel")
+          for old in channel.findall("item"):
+              channel.remove(old)
+          for item in ordered:
+              channel.append(item)
+          print("Merged feed items", len(ordered))
+          base.write("public/b9be95df77568e676c03b43b.xml",
+                     encoding="utf-8", xml_declaration=True)
           EOF
           if [ $? -ne 0 ]; then docker logs rsshub --tail 50 || true; exit 1; fi
 
