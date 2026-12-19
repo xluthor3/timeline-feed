@@ -1,15 +1,15 @@
 name: Tweet data
 
-# Fetch one tweet's JSON via FxTwitter from the runner (X and its
-# mirrors block the home machine's IP). Used by the Telegram bots'
-# screenshot fallback. Result is a 1-day artifact: tweet.json.
+# Fetch one tweet via RSSHub in the runner, using the same
+# TWITTER_AUTH_TOKEN secret as the timeline feed (X and its
+# mirrors block the home machine's IP). Used by the Telegram
+# bots' screenshot fallback. Result: 1-day artifact tweet.xml.
 on:
   workflow_dispatch:
     inputs:
       handle:
-        description: "Author handle (may be empty)"
-        required: false
-        default: ""
+        description: "Author handle"
+        required: true
       tweet_id:
         description: "Tweet ID"
         required: true
@@ -21,32 +21,46 @@ jobs:
   fetch:
     runs-on: ubuntu-latest
     steps:
-      - name: Fetch tweet JSON
+      - name: Start RSSHub
+        env:
+          TWITTER_AUTH_TOKEN: ${{ secrets.TWITTER_AUTH_TOKEN }}
+        run: |
+          docker run -d --name rsshub -p 1200:1200 \
+            -e TWITTER_AUTH_TOKEN="$TWITTER_AUTH_TOKEN" \
+            -e NODE_ENV=production \
+            diygod/rsshub:latest
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:1200/ > /dev/null; then
+              echo "RSSHub is up"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::RSSHub did not start"
+          exit 1
+
+      - name: Fetch tweet
         env:
           HANDLE: ${{ inputs.handle }}
           TWEET_ID: ${{ inputs.tweet_id }}
         run: |
-          UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
-          if [ -n "$HANDLE" ]; then
-            URL="https://api.fxtwitter.com/$HANDLE/status/$TWEET_ID"
-          else
-            URL="https://api.fxtwitter.com/status/$TWEET_ID"
-          fi
+          URL="http://127.0.0.1:1200/twitter/tweet/$HANDLE/status/$TWEET_ID/showAuthorInDesc=1&showTimestampInDescription=1"
           for attempt in 1 2 3; do
-            code=$(curl -sS -A "$UA" -o tweet.json -w "%{http_code}" "$URL" || echo 000)
-            echo "attempt $attempt: HTTP $code"
-            if [ "$code" = "200" ] && grep -q '"tweet"' tweet.json; then
+            curl -sS --max-time 120 "$URL" -o tweet.xml || true
+            if grep -q "<item>" tweet.xml; then
+              echo "Tweet fetched (attempt $attempt)"
               exit 0
             fi
-            sleep 5
+            echo "attempt $attempt: no item, retrying in 10s"
+            sleep 10
           done
-          echo "::error::FxTwitter fetch failed"
-          head -c 500 tweet.json || true
+          echo "::error::Could not fetch tweet"
+          docker logs rsshub --tail 30 || true
           exit 1
 
-      - name: Upload tweet JSON
+      - name: Upload tweet XML
         uses: actions/upload-artifact@v4
         with:
           name: tweet
-          path: tweet.json
+          path: tweet.xml
           retention-days: 1
