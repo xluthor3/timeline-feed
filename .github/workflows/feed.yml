@@ -57,10 +57,13 @@ jobs:
           # Fetch both timelines and merge them (Following + For You),
           # deduped, newest first. RSSHub can return an error page with
           # HTTP 200, so require <item> in the body.
+          # showLikesCountInTitle=1 prefixes each title with [likes]
+          # so the Telegram sender can filter to 10k+ likes
+          # (Abdul's call 2026-12-23).
           for route in home_latest home; do
             for attempt in 1 2; do
               curl -sS --max-time 120 \
-                "http://127.0.0.1:1200/twitter/$route" \
+                "http://127.0.0.1:1200/twitter/$route/showLikesCountInTitle=1" \
                 -o "/tmp/feeds/$route.xml" || true
               if grep -q "<item>" "/tmp/feeds/$route.xml"; then
                 echo "/$route fetched with items (attempt $attempt)"
